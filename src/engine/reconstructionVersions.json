@@ -1,0 +1,7 @@
+{
+  "analysis": "pdf-structure/18",
+  "layoutCompatibleAnalysis": ["pdf-structure/17"],
+  "ocr": "raster-ocr/4",
+  "writer": "pdf-hwpx/60",
+  "verification": "visual-harness/3"
+}

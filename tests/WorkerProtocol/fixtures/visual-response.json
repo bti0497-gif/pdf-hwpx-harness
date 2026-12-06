@@ -1,0 +1,13 @@
+{
+  "schema": "hwpx-harness-visual-response/1",
+  "binding": {
+    "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "candidateSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "renderedSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "itemId": "synthetic-line",
+    "kind": "differentText",
+    "sourceCrop": "bf51b1c3ca48e5f6d0760841585d2df53fa531f9a3081de77a60a53ef5cd0a51",
+    "outputCrop": "9d3dd76cb6fb4041f3fee14217d4a4f1f5fa55365c4bd6cfa8f61adf2b2be232"
+  },
+  "verdict": "uncertain"
+}

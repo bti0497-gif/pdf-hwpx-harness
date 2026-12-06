@@ -1,0 +1,8 @@
+{
+  "comProgId": "HWPFrame.HwpObject",
+  "securityModuleName": "",
+  "securityModulePath": "",
+  "registryPath": "HKCU:\\Software\\HNC\\HwpAutomation\\Modules",
+  "automationExecutablePattern": "*\\HOffice*\\Bin\\Hwp.exe",
+  "mutexPrefix": "Local\\HwpxHarness.HancomAutomation."
+}

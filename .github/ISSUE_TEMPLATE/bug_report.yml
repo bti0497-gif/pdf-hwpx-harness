@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report a PDF-to-HWPX reconstruction, typography measurement, or scorecard issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for filing a bug report!
+        **Important:** Never upload confidential/proprietary PDFs, HWPX files, or commercial fonts. If your original PDF cannot be shared publicly, please attach a small **synthetic PDF** reproducing the layout defect.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the reconstruction, typesetting, or scoring discrepancy.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Synthetic Reproduction (Required if original PDF is private)
+      description: |
+        Provide a command, minimal JSON plan, or `pdf-lib` / `tools/generate-synthetic-examples.mjs` snippet that reproduces the bug on synthetic data.
+        Also include relevant scorecard/fit residuals (`body.pitch`, `body.trackingHangul`, `page.firstBlock`, `page.headerBandOverflow`, etc.).
+      placeholder: |
+        node tools/reproduce-scorecard.mjs --pdf examples/synthetic-basic.pdf --pages 1-2 --fit --headings hybrid --out artifacts/repro
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What geometry, typography parameter, or HWPX XML output was expected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      attributes: {}
+      description: OS, Node.js version, installed system fonts (or headless fallback), and whether optional Windows Hancom COM adapter was used.
+      placeholder: |
+        - OS: Windows 11 / Ubuntu 24.04
+        - Node.js: v22.12.0
+        - Renderer: RHWP 0.8.7 (headless)
+    validations:
+      required: true

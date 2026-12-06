@@ -1,0 +1,29 @@
+{
+  "name": "pdf-hwpx-harness",
+  "private": false,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Standalone PDF-to-HWPX layout reconstruction, typography measurement, and visual scorecard harness",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/bti0497-gif/pdf-hwpx-harness.git" },
+  "bugs": { "url": "https://github.com/bti0497-gif/pdf-hwpx-harness/issues" },
+  "dependencies": {
+    "@napi-rs/canvas": "0.1.100",
+    "@resvg/resvg-js": "2.6.2",
+    "@rhwp/core": "0.8.7",
+    "@tesseract.js-data/eng": "1.0.0",
+    "@tesseract.js-data/kor": "1.0.0",
+    "cfb": "1.2.2",
+    "fast-xml-parser": "5.11.2",
+    "fflate": "0.8.3",
+    "nasjidwg": "0.18.0",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "5.4.624",
+    "tesseract.js": "7.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/EngineRepair/*.test.cjs tests/WorkerProtocol/*.test.cjs",
+    "test:repair": "node --test tests/EngineRepair/*.test.cjs",
+    "examples": "node tools/generate-synthetic-examples.mjs"
+  }
+}
