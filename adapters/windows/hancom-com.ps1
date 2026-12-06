@@ -1,4 +1,4 @@
-[CmdletBinding(DefaultParameterSetName='Run')]
+﻿[CmdletBinding(DefaultParameterSetName='Run')]
 param(
     [Parameter(Mandatory,ParameterSetName='Run')][string]$InputPath,
     [Parameter(ParameterSetName='Run')][string]$PdfPath,
@@ -8,7 +8,9 @@ param(
     [Parameter(Mandatory,ParameterSetName='Worker')][string]$RequestPath
 )
 $ErrorActionPreference='Stop'
-$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../artifacts')).Path
+$artifactsDir = Join-Path $PSScriptRoot '../../artifacts'
+if (!(Test-Path -LiteralPath $artifactsDir)) { New-Item -ItemType Directory -Path $artifactsDir -Force | Out-Null }
+$root = (Resolve-Path -LiteralPath $artifactsDir).Path
 $sessionId = (Get-Process -Id $PID).SessionId
 
 function Resolve-AdapterConfig([string]$Path) {
