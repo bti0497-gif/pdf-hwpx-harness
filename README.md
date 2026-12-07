@@ -12,6 +12,19 @@ An independent Node.js **PDF-to-HWPX reconstruction, typography measurement, and
 
 ---
 
+## What it looks like / 결과 예시
+
+Left: source PDF. Right: the reproduced, **editable** HWPX rendered by RHWP — headers, outline headings, native tables, figures with captions and page numbers are rebuilt as real HWPX objects, not page images. (Bundled synthetic examples; scorecard total for `synthetic-basic`: **97.3 / 100**.)
+
+왼쪽은 원본 PDF, 오른쪽은 재현한 **편집 가능한** 한글(HWPX) 문서를 RHWP로 그린 화면입니다. 머리말·제목·표·그림·캡션·쪽 번호가 쪽 이미지가 아니라 실제 한글 개체로 다시 만들어집니다. (동봉된 합성 예제, `synthetic-basic` 점수표 총점 **97.3 / 100**.)
+
+![Source PDF vs reproduced HWPX — basic layout](docs/images/comparison-basic.png)
+
+![Source PDF vs reproduced HWPX — multi-panel figures and table](docs/images/comparison-mixed.png)
+
+Regenerate these images with `node tools/render-comparison.mjs --pdf <pdf> --hwpx <candidate.hwpx> --page 1 --out <png>`.
+
+---
 ## Features / 주요 기능
 
 - **PDF Structure & Layout Analysis (`src/engine/pdfStructure.js`, `pdfAnalysis.js`)**: Extracts glyph positions, `spacingPercent` / `widthPercent`, tables, vector decorations, captions, and running headers/footers.
