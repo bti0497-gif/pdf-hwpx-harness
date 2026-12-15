@@ -74,13 +74,25 @@ export async function verifyInventory(inventory,bytes,{direct,originalInventory,
     if(pdf){
         if(index.source.source?.sha256!==inventory.sourceSha256)issues.push({code:'sourceBindingMismatch'});
         const mapped=new Set(rows.filter(i=>textKinds.has(i.kind)&&!i.area).map(i=>i.page));
+        for(const row of rows)for(const page of row.hint?.sourcePages??[])mapped.add(page);
         for(const page of inventory.pages)if(!mapped.has(page))issues.push({code:'missingPageAddress',source:{page}});
     }
     const keys=groupBy(rows,i=>i.key),byPage=groupBy(rows,i=>i.page),children=groupBy(rows,i=>i.parent);
-    const addr=(i,n)=>pdf?i.key+'@'+(n??''):i.key;
+    // Cross-page text shares one physical address and one occupied range set.
+    if(pdf)for(const row of rows)for(const page of row.hint?.sourcePages??[]){
+        if(page===row.page||!inventory.pages.includes(page))continue;
+        if(!byPage.has(page))byPage.set(page,[]);
+        byPage.get(page).push(row);
+    }
+    const addr=(i,n)=>pdf&&!i.hint?.sourcePages?i.key+'@'+(n??''):i.key;
     const count=k=>(counts[k]??=countTemplate());
     const nativeCells=groupBy(rows.filter(i=>i.kind==='cell'),i=>i.parent+'/'+i.row+','+i.column);
     const bands=new Map();
+    // A PDF title and its source line describe the same editable text. Resolve
+    // both to one paragraph, using a fragment for adjacent, tabbed titles.
+    const literalTitles=pdf&&index.details?.literalObjectTitles===true;
+    const titleFragment=(row,box)=>[...row.hint?.fragments??[],row.hint].find(hint=>
+        inside(box,hint?.bbox,.05)&&inside(hint?.bbox,box,.05));
     for(const item of inventory.items){
         signal?.throwIfAborted();
         const {kind,source}=item,n=source.page,c=count(kind);c.expected++;
@@ -123,6 +135,16 @@ export async function verifyInventory(inventory,bytes,{direct,originalInventory,
         else if(kind==='picture'||kind==='graph')candidates=page.filter(t=>t.kind==='picture'&&t.sourceImage===item.sourceImage);
         else if(kind==='cell')candidates=(children.get(parent?.key)||[]).filter(t=>t.row===item.row&&t.column===item.column);
         else if(['header','footer','pageNumber'].includes(kind))candidates=page.filter(t=>t.kind===kind);
+        else if(kind==='caption'&&literalTitles){
+            candidates=page.filter(t=>{
+                if(t.kind!=='paragraph'||t.area||t.hint?.page!==n)return false;
+                const fragment=titleFragment(t,source.bbox);
+                if(!fragment)return false;
+                const text=[...compact(t.text)];
+                return (fragment.range?text.slice(...fragment.range):text).join('')===compact(item.text);
+            });
+            if(candidates.length>1)code='ambiguousCaption';
+        }
         else if(kind==='caption'){
             const exact=page.filter(t=>t.kind===kind&&compact(t.text)===compact(item.text));
             const title=compact(item.text).replace(/^\D*\d+(?:[-.]\d+)*/,'');
@@ -132,13 +154,28 @@ export async function verifyInventory(inventory,bytes,{direct,originalInventory,
         else if(textKinds.has(kind)){
             const text=compact(item.text);
             let targets=page.filter(t=>textKinds.has(t.kind)&&(!item.area||t.area===item.area)&&
-                (!item.parent?!t.area&&!t.container:parent&&(t.container===parent.key||t.key.startsWith(parent.key+'/'))));
+                (!item.parent?!t.area&&!t.container:parent&&(literalTitles&&t===parent||t.container===parent.key||t.key.startsWith(parent.key+'/'))));
             if(pdf&&!parent&&text==='<표계속>'&&source.bbox&&!targets.some(t=>compact(t.text)===text)){
                 const tables=inventory.items.filter(i=>i.kind==='table'&&i.source.page===n&&i.source.bbox&&
                     i.source.bbox[1]>=source.bbox[3]&&i.source.bbox[1]-source.bbox[3]<18&&
                     Math.abs(i.source.bbox[0]-source.bbox[0])<3);
                 const table=tables.length===1&&found.get(tables[0].id);
                 if(table)targets=page.filter(t=>textKinds.has(t.kind)&&t.container?.startsWith(table.key+'/caption[')&&compact(t.text)===text);
+            }
+            const parts=targets.filter(t=>t.formulaLane&&t.hint?.formula?.part&&
+                inside(source.bbox,t.hint.formula.part.bbox,.05)&&inside(t.hint.formula.part.bbox,source.bbox,.05))
+                .sort((a,b)=>a.hint.formula.part.part-b.hint.formula.part.part);
+            if(parts.length>1&&parts.every((t,i)=>t.hint.formula.part.part===i&&t.hint.formula.part.count===parts.length&&
+                !t.problem&&!ranges.has(addr(t,n)))&&parts.map(t=>compact(t.text)).join('')===text){
+                const segments=parts.map(t=>{
+                    const value=compact(t.text),key=addr(t,n);
+                    ranges.set(key,[[0,value.length]]);
+                    used.add(key);
+                    return {address:t.address,range:[0,[...value].length]};
+                });
+                links.push({id:item.id,address:parts[0].address,addresses:parts.map(t=>t.address),segments,status:'linked'});
+                c.linked++;
+                continue;
             }
             const positioned=targets.filter(t=>t.hint&&inside(source.bbox,t.hint.bbox)&&
                 (item.area||t.hint.page==null||t.hint.page===n));
@@ -205,7 +242,9 @@ export async function verifyInventory(inventory,bytes,{direct,originalInventory,
             const t=candidates[0];
             if(pdf&&kind==='caption'&&item.expectedOwnerId){
                 const owner=inventory.items.find(i=>i.id===item.expectedOwnerId);
-                const targetOwner=page.find(i=>i.key===t.parent);
+                const tableId=titleFragment(t,source.bbox)?.titleOwner?.tableId??t.hint?.titleOwner?.tableId;
+                const targetOwner=literalTitles?page.find(i=>i.kind==='table'&&i.sourceTable===tableId):
+                    page.find(i=>i.key===t.parent);
                 if(owner?.sourceTable!==targetOwner?.sourceTable)problem='captionOwnerMismatch';
             }
             if(!pdf&&kind==='paragraph'&&item.parent&&parent&&t.parent!==parent.key)problem='parentMismatch';

@@ -1,3 +1,5 @@
+import {reproductionPitch} from './reproductionStyle.js';
+
 // A full first paragraph that could have fitted below the preceding plate is
 // evidence of an intentional heading start. Ordinary text continuations reflow.
 function bounds(block) {
@@ -70,6 +72,34 @@ const isOpeningHeading = block => {
     return block.kind === 'paragraph' && role === 'body' && (block.size || 0) >= 11.5 &&
         /^\s*(?:\d+|[가-힣])[.)]\s/u.test(block.text || '');
 };
+
+// Picture and title are now separate paragraphs. A heading that fits alone
+// under them can be stranded above its first line, even with keepWithNext.
+// Keep a genuine source boundary only when the measured group straddles the
+// previous frame bottom and fits inside a fresh frame.
+export function linkedHeadingBoundary(previous,current,frameTop,frameBottom) {
+    if(previous?.page.kind!=='body'||current.page.kind!=='body'||previous.page.number+1!==current.page.number)return null;
+    const lineTop=b=>b?.source?.baseline-.85*b?.size;
+    const end=b=>Math.max(...bounds(b).map(box=>box[3]));
+    const prior=previous.blocks.reduce((last,b)=>!last||end(b)>end(last)?b:last,null);
+    if(!prior)return null;
+    const last=prior.flowLines?.at(-1)??prior;
+    const priorEnd=Number.isFinite(lineTop(last))?Math.max(end(prior),lineTop(last)+reproductionPitch(last.size)):end(prior);
+    const room=frameBottom-priorEnd;
+    const text=current.blocks.filter(b=>b.text&&Number.isFinite(lineTop(b))).sort((a,b)=>lineTop(a)-lineTop(b));
+    const index=text.findIndex(isOpeningHeading), heading=text[index],following=text[index+1];
+    if(index<0||following?.kind!=='paragraph'||following.source.titleOwner||heading.vertical||following.vertical)return null;
+    // A multi-image title can acquire its owner only when panels are grouped.
+    const label=index?text[index-1]:previous.lastFlowBlock??prior;
+    if(!label.source?.titleOwner?.imageIds?.length)return null;
+    const origin=index?Math.min(lineTop(text[0]),...current.blocks.flatMap(b=>bounds(b).map(box=>box[1]))):frameTop;
+    const titleEnd=index?lineTop(label)+reproductionPitch(label.size):frameTop;
+    const head=Math.max(lineTop(heading),titleEnd);
+    const need=Math.max(head+reproductionPitch(heading.size),lineTop(following))+following.size-origin;
+    if(!(room>head-origin&&room<need&&need<=frameBottom-frameTop))return null;
+    return {from:previous.page.number,to:current.page.number,headroomPt:room,headingAndParagraphPt:need,
+        reason:'linked-picture-title-and-heading'};
+}
 
 const hasTightCaptionedBox = (blocks, curLast, frameBottom) => {
     if (frameBottom - curLast.bottom >= 19) return false;

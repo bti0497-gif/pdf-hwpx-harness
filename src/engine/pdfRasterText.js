@@ -55,7 +55,7 @@ export function markerInk(rgba, width, height) {
 export function leadingMarker(hits, atLineStart) {
     const [first,next]=hits;
     if (!atLineStart || !next || !/^[0Oo]$/.test(first.text) ||
-        !/^[가-힣]/u.test(next.text) || /^(?:이상|이하|부터|미만|초과|이거나|또는|점|개|건|명|톤|회|시|도)(?:\s|$)/u.test(next.text) ||
+        !/^[가-힣]/u.test(next.text) || /^(?:이상|이하|부터|미만|초과|이거나|또는|개월|원|점|개|건|명|톤|회|시|도)(?:[은는이가을를과와의에만당]|으로|부터|까지|에서|\s|$)/u.test(next.text) ||
         next.bbox[0]-first.bbox[2]<1) return null;
     const ink=first.ink;
     if (!ink) return {before:first.text,reason:'shape-unconfirmed'};
@@ -98,6 +98,38 @@ export function corroborateRasterAngles(words,witness,marks){
     return words.map(word=>changes.get(word)??word);
 }
 
+// Plan against the complete text layer before rendering any OCR input.
+// Keep every strip in recoverRasterPage so skipped images remain in the inventory.
+export function planRasterReads(page, strips) {
+    const batch = [], isolated = [];
+    const figures = page.images.filter(image => image.kind === 'figure');
+    for (const group of rasterStripGroups(strips)) {
+        const {box, images} = group;
+        if (figures.some(figure => overlaps(box, figure.bbox))) continue;
+        const tables = page.tables.filter(table => overlaps(box, table.bbox));
+        const collisions = page.lines.filter(line => overlaps(box, line.bbox));
+        if (tables.length) {
+            // A cell can contain both copied text and a missing bitmap suffix.
+            // Only an isolated reading is accepted for a single bound cell.
+            if (collisions.length) continue;
+            const cells = tables.flatMap(table => table.cells ?? []).filter(cell => containsStrip(cell, box));
+            if (cells.length === 1 && cells[0].geometrySource) isolated.push(group);
+        } else if (collisions.length) {
+            // A symbol alone does not account for the surrounding raster words.
+            if (collisions.length === 1 && (/^[·•⦁∙]$/u.test(collisions[0].text) || rasterAngleMarkLine(page, box)))
+                isolated.push(group);
+        } else {
+            batch.push(...images);
+        }
+    }
+    return {batch, isolated};
+}
+
+function containsStrip(cell, box) {
+    return box[0] >= cell.bbox[0] - 1 && box[1] >= cell.bbox[1] - 1 &&
+        box[2] <= cell.bbox[2] + 1 && box[3] <= cell.bbox[3] + 1;
+}
+
 export function recoverRasterPage(page, strips, words, typography, isolatedWords = new Map()) {
     const groups=rasterStripGroups(strips);
     const selected = new Set(), lines = [], bodyLines = [], reviewItems = [], cellUpdates = new Map();
@@ -107,8 +139,7 @@ export function recoverRasterPage(page, strips, words, typography, isolatedWords
         if (figures.some(figure => overlaps(box, figure.bbox))) continue;
         const tables = page.tables.filter(table => overlaps(box, table.bbox));
         const localWords = isolatedWords.get(images[0].id);
-        const cells = tables.flatMap(table => table.cells ?? []).filter(cell =>
-            box[0] >= cell.bbox[0] - 1 && box[1] >= cell.bbox[1] - 1 && box[2] <= cell.bbox[2] + 1 && box[3] <= cell.bbox[3] + 1);
+        const cells = tables.flatMap(table => table.cells ?? []).filter(cell => containsStrip(cell, box));
         if (tables.length && (!localWords?.length || cells.length !== 1)) continue;
         const hits = (localWords?.length ? localWords : words).filter(({bbox}) => center(bbox, 0) >= box[0] - 3 && center(bbox, 0) <= box[2] + 3 &&
             center(bbox, 1) >= box[1] - 1 && center(bbox, 1) <= box[3] + 1 && height(bbox) < height(box) + 4)
@@ -162,14 +193,14 @@ export function recoverRasterPage(page, strips, words, typography, isolatedWords
             const reasons = [];
             if (word===hits[0] && marker?.after) continue;
             if (word===hits[0] && marker) reasons.push('uncertain-list-marker');
-            if (word.priorText) reasons.push('independent-ocr-variant');
+            if (word.priorText || word.alternativeText) reasons.push('independent-ocr-variant');
             if (/\d/u.test(word.text)) reasons.push('number');
             if (/[%‰℃㎥㎎㎏㎾㎡㎞㎜㎛°μµ³²]|(?:mg|kg|mL|m3|kWh|kW|kVA|kV|Hz|ppm|NTU|mA|MPa|Pa)(?![a-z])|\/(?:L|일|분|초|h)|^(?:m|mm|cm|V|A|W|L|톤|도|일)$/iu.test(word.text))
                 reasons.push('unit');
             // Windows.Media.Ocr provides bounding boxes but no confidence score.
             if ((Number.isFinite(word.confidence) && word.confidence >= 0 && word.confidence < .75) ||
                 /[\uFFFD\p{Cc}]|[A-Za-z][가-힣][A-Za-z]|\d[가-힣][A-Za-z]/u.test(word.text)) reasons.push('uncertain');
-            if (reasons.length) reviewItems.push({text:word.text, bbox:word.bbox, reasons,...(word.priorText?{priorText:word.priorText}:{})});
+            if (reasons.length) reviewItems.push({text:word.text, bbox:word.bbox, reasons,...(word.alternativeText?{alternativeText:word.alternativeText}:{}),...(word.priorText?{priorText:word.priorText}:{})});
         }
         for (const hit of hits) selected.add(hit);
     }
@@ -207,6 +238,11 @@ export function corroborateRasterWords(words, witness) {
         if (matches.length !== 1) return word;
         const [,candidate] = matches[0];
         if ([...candidate].filter((character,j) => character !== word.text[j]).length !== 1) return word;
+        // A one-letter difference may reverse a valid technical statement.
+        // Only correct a known spelling error. Keep the alternative for review.
+        if (!/^(?:바당으로|개선방한)$/u.test(word.text) ||
+            !/^(?:바탕으로|개선방안)$/u.test(candidate))
+            return {...word, alternativeText:candidate};
         return {...word, text:candidate, priorText:word.text};
     });
 }

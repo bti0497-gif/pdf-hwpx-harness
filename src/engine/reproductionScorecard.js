@@ -106,12 +106,13 @@ async function truthMetrics(truth, candidate) {
         pictures: {expected: pictures(expected), actual: pictures(candidate.items)}};
 }
 
-const weights = {
+const legacyWeights = {
     characters: 20, tokens: 15, table: 12, cell: 8, pictures: 12, captions: 5, furniture: 5, overlaps: 10,
     pagination: 4, position: 3, font: 2, weight: 2, rasterRecovery: 2, editable: 0, hancom: 0, pictureHashes: 0
 };
 
-export async function scoreReproduction({pdfBytes, pages, draftBytes, inventory, harness, truth, hancom, preservation}) {
+export async function scoreReproduction({pdfBytes, pages, draftBytes, inventory, harness, truth, hancom, preservation, natural=false}) {
+    const weights=natural?{...legacyWeights,pagination:0,position:0}:legacyWeights;
     const sourceSha256 = await engineHash(pdfBytes);
     const index = await indexCandidate(draftBytes);
     const draftSha256 = index.candidateSha256;
@@ -189,6 +190,7 @@ export async function scoreReproduction({pdfBytes, pages, draftBytes, inventory,
 }
 
 export function compare(previous, next) {
+    const weights=next.weights?.pagination===0?{...legacyWeights,pagination:0,position:0}:legacyWeights;
     const reasons = [];
     const refuse = reason => ({verdict: 'worse', reasons: [reason], ...flags});
     if (previous.schema !== schema || next.schema !== schema || previous.sourceSha256 !== next.sourceSha256 ||

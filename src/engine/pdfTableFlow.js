@@ -1,4 +1,4 @@
-﻿const tolerance=1.5;
+const tolerance=1.5;
 const listMarker=/^\s*[·⋅ㆍ•◦]/u;
 const overlaps=(a,b)=>Math.min(a[2],b[2])-Math.max(a[0],b[0])>1 && Math.min(a[3],b[3])-Math.max(a[1],b[1])>1;
 const contains=(a,b)=>b[0]>=a[0]-1 && b[1]>=a[1]-1 && b[2]<=a[2]+1 && b[3]<=a[3]+1;
@@ -100,7 +100,7 @@ export function restoreTableRulings(page){
 
 // Preserve verified per-run typography while converting physical PDF lines to
 // soft wrapping. Explicit paragraphs from a paired native source take priority.
-export function flowingCellParagraphs(cell,rows){
+export function flowingCellParagraphs(cell,rows,natural=false){
     const lines=cell.text.split(/\r\n?|\n/u);
     if(lines.length===1 && !cell.underlines?.length)return rows;
     const out=[];
@@ -109,9 +109,10 @@ export function flowingCellParagraphs(cell,rows){
         if(!text)continue;
         const row=rows?.[i];
         const prior=out.at(-1);
-        const join=prior && !listMarker.test(text);
+        const separate=natural&&/^(?:[-–—▪●○]\s+|\d+[.)]\s+|[가-힣]\)\s+|[A-Z]상\s*[:：])/u.test(text);
+        const join=prior && !listMarker.test(text) && !separate;
         const space=join && !/[-‐‑(（/]$/u.test(prior.text) && !/^[,.;:!?、。)）]/u.test(text)?' ':'';
-        if(!join)out.push({text:'',...(row?{runs:[],layout:{...row.layout,height:120,spacing:'PERCENT'}}:{})});
+        if(!join)out.push({text:'',...(row?{runs:[],layout:{...row.layout,height:natural?180:120,spacing:'PERCENT'}}:{})});
         const p=out.at(-1);
         if(row){const runs=row.runs.map(r=>({...r}));if(runs.length)runs[0].text=space+runs[0].text;p.runs.push(...runs);}
         p.text+=space+text;

@@ -12,6 +12,24 @@ An independent Node.js **PDF-to-HWPX reconstruction, typography measurement, and
 
 ---
 
+## 장 단위 작성과 재현을 시험하기
+
+보고서를 고칠 때는 문장 한 줄을 지워도 다음 문단과 표가 자연스럽게 따라와야 합니다. 아래 실험용 명령은 새 장과 PDF에서 가져온 장에 공통 작성기를 사용합니다. 제목·본문·표의 관계와 문서 순서를 먼저 정하고 역할에 맞는 서식을 적용합니다. 원본과 쪽 수가 달라지는 것만으로 실패 처리하지 않습니다. 기존 조판 비교와 `--fit` 명령은 아래에 따로 설명합니다.
+
+Node.js 22.12 이상에서 이 저장소를 내려받아 루트에서 실행하세요. 출력 폴더는 실행마다 새 이름을 쓰세요.
+
+```sh
+npm ci
+node tools/compose-chapter.mjs examples/chapter.json artifacts/new-chapter
+node tools/compose-chapter.mjs examples/synthetic-basic.pdf artifacts/from-pdf
+```
+
+1. 각 폴더의 `chapter.hwpx`를 열어 제목, 본문과 표를 살펴보세요. [예제 JSON](examples/chapter.json)의 본문을 한 문단 늘려 새 폴더에 다시 출력하면 배치 변화를 비교할 수 있습니다. 같은 문서 안에서 각 항목의 `id`는 고유하게 유지하세요.
+2. `review.json`의 `links`는 입력 객체와 출력 위치를 연결합니다. `hints`는 확인할 부분을, `stages`는 각 단계의 쪽 수·겹침·내용 검사 결과와 채택 여부를 보여 줍니다. 앞 단계보다 문제가 늘면 변경을 보류할 수 있습니다.
+3. 한 문단을 줄이고 저장한 뒤 다시 열어 보세요. 엔진은 문단 길이와 맞지 않는 줄 시작 위치를 검사합니다. 인쇄 결과와 복잡한 표·수식은 사용하는 한글 환경에서 확인해 주세요.
+
+이 명령은 로컬에서 실행하며 AI 계정이 필요 없습니다. PDF는 텍스트가 있는 문서를 대상으로 하며 이 경로에서는 OCR을 실행하지 않습니다. RHWP 측정 결과는 한글에서의 최종 교정이나 인쇄 승인을 의미하지 않습니다. 검토 파일에 원문 일부가 포함될 수 있어 공유 전에 내용을 확인하세요.
+
 ## What it looks like / 결과 예시
 
 Left: source PDF. Right: the reproduced, **editable** HWPX rendered by RHWP — headers, outline headings, native tables, figures with captions and page numbers are rebuilt as real HWPX objects, not page images. (Bundled synthetic examples; scorecard total for `synthetic-basic`: **97.3 / 100**.)

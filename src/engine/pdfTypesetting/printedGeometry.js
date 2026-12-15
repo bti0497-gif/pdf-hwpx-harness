@@ -17,6 +17,34 @@ export function nominalPrintSize(size) {
     return Math.abs(rounded-size)<=0.075 ? rounded : size;
 }
 
+// Without running furniture the first body line is a better origin than
+// paragraph space-before, which native readers can discard on page starts
+// or when reflowing a table. Require consistent, unobstructed text starts
+// across a chapter with a native table. Text-only groups keep their original
+// margins, including at deliberate blank sheets.
+export function measuredBodyOrigins(groups) {
+    const candidates=new Map(),origins=new Map();
+    for(const {page,blocks} of groups){
+        if(page.kind!=='body')continue;
+        const key=JSON.stringify([page.chapter,page.widthPt,page.heightPt]);
+        if(!candidates.has(key))candidates.set(key,[]);
+        const entry={page:page.number,table:blocks.some(b=>b.kind==='table')};
+        candidates.get(key).push(entry);
+        const first=blocks.filter(b=>b.source?.bbox).sort((a,b)=>a.source.bbox[1]-b.source.bbox[1])[0];
+        if(!first?.text||first.kind!=='paragraph'||first.source.titleOwner||first.vertical||first.pairedParagraph||
+            first.source.roleEvidence?.role!=='body'||!Number.isFinite(first.source.baseline)||!(first.size>0))continue;
+        if(blocks.some(b=>(b.images??(b.image?[b.image]:[])).some(im=>im.bbox[1]<first.source.bbox[1])))continue;
+        entry.top=first.source.baseline-.85*nominalPrintSize(first.size);
+    }
+    for(const entries of candidates.values()){
+        if(!entries.some(e=>e.table)||entries.some(e=>!Number.isFinite(e.top)))continue;
+        const top=Math.min(...entries.map(e=>e.top));
+        if(entries.some(e=>e.top-top>.5))continue;
+        for(const e of entries)origins.set(e.page,top);
+    }
+    return origins;
+}
+
 function marginUnits(pt) {
     const halfMm=Math.round(pt*100/unitsPerMm*2)/2;
     return Math.round(Math.abs(halfMm*unitsPerMm-pt*100)<=30 ? halfMm*unitsPerMm : pt*100);

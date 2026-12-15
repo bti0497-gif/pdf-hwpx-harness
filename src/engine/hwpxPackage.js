@@ -1,6 +1,9 @@
 import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate';
 import { XMLValidator } from 'fast-xml-parser';
 import {createZipEntryGuard} from './zipBoundary.js';
+import {requireEngine} from './engineContract.js';
+import {planParagraphRunReplacement} from './styledTextReplacement.js';
+import {inspectLinePositions,repairLinePositions} from './hwpxLinePositions.js';
 const MAX_TOTAL = 256 * 1024 * 1024;
 const MAX_XML = 48 * 1024 * 1024;
 const local = name => name.split(':').at(-1);
@@ -27,6 +30,32 @@ export function readHwpxPackage(input, select = () => true) {
     return entries;
 }
 
+const sectionName=name=>/^Contents\/section\d+\.xml$/.test(name);
+export function auditHwpxLinePositions(bytes){
+    return Object.entries(readHwpxPackage(bytes,sectionName)).flatMap(([name,value])=>{
+        const xml=strFromU8(value);
+        return xml.includes('lineseg')?inspectLinePositions(indexHwpxSection(xml,name),name):[];
+    });
+}
+
+// Session writers retain their own stable ZIP order, compression and timestamps.
+export function packOrderedHwpx(ordered,options){
+    let hasCache=false;
+    const output={...ordered};
+    for(const [name,item] of Object.entries(ordered)){
+        if(!sectionName(name))continue;
+        const value=Array.isArray(item)?item[0]:item;
+        const xml=strFromU8(value);
+        if(!xml.includes('lineseg'))continue;
+        hasCache=true;
+        const repaired=repairLinePositions(xml,name,indexHwpxSection);
+        if(repaired!==xml)output[name]=Array.isArray(item)?[strToU8(repaired),item[1]]:strToU8(repaired);
+    }
+    const packed=zipSync(output,options);
+    if(hasCache&&auditHwpxLinePositions(packed).length)throw new Error('HWPX-01 저장 결과 확인 필요');
+    return packed;
+}
+
 export function packHwpxPackage(entries) {
     const ordered = {};
     if (entries.mimetype) ordered.mimetype = [entries.mimetype, { level: 0 }];
@@ -39,7 +68,7 @@ export function packHwpxPackage(entries) {
         if (name === 'mimetype') continue;
         ordered[name] = name === 'version.xml' || storePictures&&png.test(name) ? [value, { level: 0 }] : value;
     }
-    return zipSync(ordered);
+    return packOrderedHwpx(ordered);
 }
 
 export function removeStaleImagePreview(entries){
@@ -55,7 +84,7 @@ export function removeStaleImagePreview(entries){
 
 // Locate character data without rebuilding XML. All surrounding bytes and package assets survive unchanged.
 export function indexHwpxSection(xml, section) {
-    if (/<!DOCTYPE|<!ENTITY/i.test(xml) || XMLValidator.validate(xml) !== true) throw new Error('HWPX XML이 올바르지 않습니다.');
+    validateHwpxXml(xml);
     const paragraphs = [], slots = [], stack = [], nodes = [], pageFieldRuns=new Map(), textRuns=new Set();
     const tags = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<\/?[A-Za-z_][\w.:-]*(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\s*\/?>/g;
     for (const match of xml.matchAll(tags)) {
@@ -72,6 +101,9 @@ export function indexHwpxSection(xml, section) {
                 node.slot.raw = xml.slice(node.slot.begin, start);
                 node.slot.plain = !node.slot.raw.includes('<');
                 const text = node.slot.raw.replace(/<([\w.-]+:)?lineBreak\s*\/>/g, '\n').replace(/<([\w.-]+:)?tab\b[^<>]*\/>/g, '\t');
+                const logical=node.slot.raw.replace(/<([\w.-]+:)?(lineBreak|tab|fwSpace|nbSpace|hyphen)\b[^<>]*?(?:\/>|>\s*<\/\1\2\s*>)/g,
+                    (_,prefix,tag)=>tag==='tab'?' '.repeat(8):' ');
+                node.slot.logicalLength=logical.includes('<')?null:decode(logical).length;
                 node.slot.textOnly = !text.includes('<');
                 node.slot.text = node.slot.textOnly ? decode(text) : '';
                 if(text.trim()&&node.textRun)textRuns.add(node.textRun);
@@ -121,6 +153,178 @@ export function indexHwpxSection(xml, section) {
     return { paragraphs, slots, nodes };
 }
 
+function validateHwpxXml(xml){
+    if(/<!DOCTYPE|<!ENTITY/i.test(xml)||XMLValidator.validate(xml)!==true)throw new Error('HWPX XML이 올바르지 않습니다.');
+}
+
+const inlineText=new Map([['tab','\t'],['lineBreak','\n']]);
+const sectionControls=new Set(['header','footer','pageNum','newNum','colPr','pageHiding']);
+const requireStructure=(condition,message)=>requireEngine(condition,'UNSUPPORTED_STRUCTURE',message);
+
+function paragraphRuns(xml,native,paragraph){
+    const nodes=native.nodes,children=new Map();
+    const rootIndex=nodes.findIndex(node=>node.paragraph===paragraph),root=nodes[rootIndex];
+    requireStructure(paragraph&&root?.closeStart!==undefined,'The selected paragraph has no editable content.');
+    for(let i=rootIndex+1;i<nodes.length&&nodes[i].start<root.closeStart;i++){
+        const node=nodes[i];
+        if(!children.has(node.parent))children.set(node.parent,[]);
+        children.get(node.parent).push(node);
+    }
+    function withGaps(node,next){
+        let offset=node.openEnd;
+        for(const child of children.get(node)||[]){
+            next(null,xml.slice(offset,child.start));
+            next(child,xml.slice(child.start,child.end));
+            offset=child.end;
+        }
+        if(node.closeStart!==undefined)next(null,xml.slice(offset,node.closeStart));
+    }
+    const parts=[],runs=[],caches=[];
+    let afterText=false;
+    withGaps(root,(node,raw)=>{
+        if(!node){
+            requireStructure(!raw.trim(),'The paragraph contains text outside a native run.');
+            return;
+        }
+        if(local(node.name)==='linesegarray'){
+            caches.push({begin:node.start,end:node.end});
+            return;
+        }
+        requireStructure(local(node.name)==='run','The paragraph has an unsupported direct element.');
+        const style=node.attrs.charPrIDRef||'0',groups=[];
+        requireStructure(/^\d+$/.test(style),'The paragraph has an invalid character style reference.');
+        withGaps(node,(child,content)=>{
+            const type=child&&local(child.name);
+            if(type==='t'){
+                const textParts=[];
+                withGaps(child,(inner,rawText)=>{
+                    const innerType=inner&&local(inner.name);
+                    requireStructure(inner?inlineText.has(innerType)&&inner.openEnd===inner.end:!rawText.includes('<'),
+                        'The paragraph has unsupported inline text markup.');
+                    textParts.push({text:inner?inlineText.get(innerType):decode(rawText),raw:rawText,locked:Boolean(inner),style});
+                });
+                if(!textParts.length)textParts.push({text:'',raw:'',locked:false,style});
+                parts.push(...textParts);
+                groups.push({raw:content,node:child,parts:textParts});
+                if(textParts.some(part=>part.text))afterText=true;
+            }else if(inlineText.has(type)&&child.openEnd===child.end){
+                const part={text:inlineText.get(type),raw:content,locked:true,style};
+                parts.push(part);
+                groups.push({raw:content,style});
+                afterText=true;
+            }else if(child){
+                const controls=children.get(child)||[];
+                requireStructure(!afterText&&(type==='secPr'||type==='ctrl'&&controls.length&&controls.every(control=>sectionControls.has(local(control.name)))),
+                    'The paragraph has an unsupported object or control.');
+                groups.push({raw:content,style});
+            }else{
+                requireStructure(!content.trim(),'The paragraph has markup outside its native text elements.');
+                if(content)groups.push({raw:content});
+            }
+        });
+        runs.push({node,style,groups});
+    });
+    requireStructure(parts.some(part=>!part.locked),'The paragraph has no editable text run.');
+    return {parts,runs,caches};
+}
+
+function renderParagraphRuns(xml,runs,plan){
+    const patches=[];
+    for(const {node,style,groups} of runs){
+        if(!groups.length)continue;
+        const chunks=[];
+        const append=(characterStyle,raw)=>{
+            const last=chunks.at(-1);
+            if(last?.style===characterStyle)last.raw+=raw;
+            else chunks.push({style:characterStyle,raw});
+        };
+        for(const group of groups){
+            if(!group.parts){append(group.style??chunks.at(-1)?.style??style,group.raw);continue;}
+            const contents=[];
+            for(const part of group.parts){
+                const pieces=plan.get(part)||[];
+                requireStructure(!part.locked||pieces.length===1&&pieces[0].text===part.text&&pieces[0].style===style,
+                    'The edit would move or change a protected inline element.');
+                for(const piece of pieces){
+                    const raw=piece.text===part.text?part.raw:xmlEscape(piece.text);
+                    const last=contents.at(-1);
+                    if(last?.style===piece.style)last.raw+=raw;
+                    else contents.push({style:piece.style,raw});
+                }
+            }
+            const textNode=group.node;
+            if((contents.length===1&&contents[0].raw===xml.slice(textNode.openEnd,textNode.closeStart??textNode.openEnd))||
+                (!contents.length&&group.parts.every(part=>!part.text))){
+                append(contents[0]?.style??style,group.raw);
+                continue;
+            }
+            requireStructure(contents.length<=1||Object.keys(textNode.attrs).every(key=>key==='space'||key==='xmlns'),
+                'The edit would split an attributed text element.');
+            const opening=xml.slice(textNode.start,textNode.openEnd).replace(/\/\s*>$/,'>');
+            const closing=textNode.closeStart===undefined?`</${textNode.name}>`:xml.slice(textNode.closeStart,textNode.end);
+            for(const chunk of contents.length?contents:[{style,raw:''}])append(chunk.style,opening+chunk.raw+closing);
+        }
+        requireStructure(chunks.length<=1||Object.keys(node.attrs).every(key=>key==='charPrIDRef'||key==='xmlns'),
+            'The edit would split an attributed character run.');
+        const opening=xml.slice(node.start,node.openEnd),closing=xml.slice(node.closeStart,node.end);
+        const replacement=chunks.map(chunk=>{
+            let styledOpening=opening;
+            if(chunk.style!==style){
+                const attributes=/(\s+([\w.:-]+)\s*=\s*)("[^"]*"|'[^']*')/g;
+                if(node.attrs.charPrIDRef!==undefined){
+                    styledOpening=opening.replace(attributes,(raw,prefix,name,value)=>local(name)==='charPrIDRef'?
+                        prefix+value[0]+chunk.style+value[0]:raw);
+                }else styledOpening=opening.replace(/>$/,` charPrIDRef="${chunk.style}">`);
+            }
+            return styledOpening+chunk.raw+closing;
+        }).join('');
+        if(replacement!==xml.slice(node.start,node.end))patches.push({begin:node.start,end:node.end,replacement});
+    }
+    return patches;
+}
+
+export function replaceHwpxParagraphRuns(bytes,paragraph,value,mode){
+    const entries=readHwpxPackage(bytes),section=paragraph.anchor.section;
+    const xml=strFromU8(entries[section]),native=indexHwpxSection(xml,section);
+    if(entries['Contents/header.xml'])validateHwpxXml(strFromU8(entries['Contents/header.xml']));
+    const target=native.paragraphs[paragraph.index];
+    const {parts,runs,caches}=paragraphRuns(xml,native,target);
+    const source=parts.map(part=>part.text).join('');
+    requireStructure(source.length<=50000&&source.trim()===paragraph.text,'The native runs do not cover the selected paragraph text.');
+    // Analysis trims outer whitespace. Keep it and its controls on the native side of the edit.
+    const start=source.length-source.trimStart().length,end=Math.max(start,source.trimEnd().length);
+    const replacement=source.slice(0,start)+value.replace(/\r\n?/g,'\n')+source.slice(end);
+    const plan=planParagraphRunReplacement(parts,replacement,mode);
+    function renderCandidate(edits){
+        requireStructure(edits,'The edit changes protected inline controls.');
+        const patches=renderParagraphRuns(xml,runs,edits);
+        if(!patches.length)return xml;
+        for(const cache of caches)patches.push({...cache,replacement:''});
+        const slices=[];
+        let offset=0;
+        for(const patch of patches.sort((a,b)=>a.begin-b.begin)){
+            requireEngine(offset<=patch.begin,'INVALID_OUTPUT','The edited native run ranges overlap.');
+            slices.push(xml.slice(offset,patch.begin),patch.replacement);
+            offset=patch.end;
+        }
+        slices.push(xml.slice(offset));
+        const result=slices.join('');
+        const checked=indexHwpxSection(result,section);
+        const actual=paragraphRuns(result,checked,checked.paragraphs[paragraph.index]).parts.map(part=>part.text).join('');
+        requireEngine(actual===replacement,'INVALID_OUTPUT','The edited native runs do not reproduce the replacement text.');
+        return result;
+    }
+    if(!plan&&mode==='preserve-runs'){
+        // A fallback is actionable only when it can be applied to this exact package and edit.
+        renderCandidate(planParagraphRunReplacement(parts,replacement,'simplify-runs'));
+        requireEngine(false,'STYLE_MAPPING_REQUIRED','The edit needs confirmation to simplify the nonnumeric run styles.');
+    }
+    const result=renderCandidate(plan);
+    if(result===xml)return {bytes:new Uint8Array(bytes)};
+    entries[section]=strToU8(result);
+    return {bytes:packHwpxPackage(entries)};
+}
+
 export async function replaceHwpxSlots(input, sourceSha256, replacements, {removeObjects=[],clearTextControls=false,clearEmptyCaptionFields=false}={}) {
     const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
@@ -152,7 +356,10 @@ export async function replaceHwpxSlots(input, sourceSha256, replacements, {remov
             const text = edit.value.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n').map(xmlEscape).join(`<${prefix}lineBreak/>`);
             return { ...slot, replacement: slot.selfClosing ? `<${slot.tagName}>${text}</${slot.tagName}>` : text };
         });
-        for(const target of removals.values())if(target.section===section){const node=native.nodes.find(n=>n.start===target.start&&local(n.name)==='pic');if(!node)throw new Error('제외할 원본 그림이 변경되었습니다.');let area=node.parent;while(area&& !['header','footer'].includes(local(area.name)))area=area.parent;if(area)throw new Error('본문 그림 제외로 머리말·꼬리말을 변경할 수 없습니다.');patches.push({begin:node.start,end:node.end,replacement:''});}
+        for(const target of removals.values())if(target.section===section){const node=native.nodes.find(n=>n.start===target.start&&local(n.name)==='pic');if(!node)throw new Error('제외할 원본 그림이 변경되었습니다.');let owner=node.parent;
+            while(owner&&!owner.paragraph)owner=owner.parent;
+            if(owner)editedParagraphs.add(owner.paragraph.index);
+            let area=node.parent;while(area&& !['header','footer'].includes(local(area.name)))area=area.parent;if(area)throw new Error('본문 그림 제외로 머리말·꼬리말을 변경할 수 없습니다.');patches.push({begin:node.start,end:node.end,replacement:''});}
         if(clearTextControls){const wholeSlots=new Set(edits.filter(e=>e.wholeText).map(e=>e.slotId)),paragraphs=new Set([...editedParagraphs].map(i=>native.paragraphs[i]).filter(p=>p.textSlots.every(s=>wholeSlots.has(s.id))));for(const node of native.nodes.filter(n=>['lineBreak','tab'].includes(local(n.name)))){let parent=node.parent,owner;while(parent){if(local(parent.name)==='t')break;if(parent.paragraph){owner=parent.paragraph;break;}parent=parent.parent;}if(paragraphs.has(owner))patches.push({begin:node.start,end:node.end,replacement:''});}}
         if(clearEmptyCaptionFields){
             const emptied=new Set(edits.filter(e=>e.wholeText&&e.value==='').map(e=>e.slotId));

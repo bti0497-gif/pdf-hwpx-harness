@@ -11,7 +11,7 @@ import {pdfGraphics} from '../engine/pdfStructure.js';
 import {loadPdfImageObject, pdfImageRgba} from '../engine/pdfImagePixels.js';
 import {tiledFigureBands} from '../engine/pdfPictureInventory.js';
 import {pdfFurnitureRegion} from '../engine/pdfRestoration.js';
-import {markerInk, isHancomTextStrip, rasterStripGroups, rasterAngleMarkLine, corroborateRasterAngles, recoverRasterPage, corroborateRasterWords} from '../engine/pdfRasterText.js';
+import {markerInk, isHancomTextStrip, planRasterReads, rasterStripGroups, rasterAngleMarkLine, corroborateRasterAngles, recoverRasterPage, corroborateRasterWords} from '../engine/pdfRasterText.js';
 import {opticalWitness} from './node-visual-ocr.mjs';
 import {nativeUnitRows,corroborateRasterUnits,recognizeUnitBrackets,terminalPeriodCandidate,corroborateTerminalPeriod,
     applyRasterTextCorrection} from '../engine/pdfRasterUnits.js';
@@ -197,7 +197,7 @@ async function recognizeStrips(page, operators, strips, viewport, recognize, sig
         const corroborated = corroborateRasterWords(originalWords,independent);
         const dash = confirmedLeadingDash(originalWords,independent,output,(Math.min(...strips.map(strip=>strip.bbox[0]))-left)*scale,scale);
         const words = dash ? [dash,...corroborated] : corroborated;
-        const measured=words.map(({text,bbox,priorText}) => {
+        const measured=words.map(({text,bbox,priorText,alternativeText}) => {
             let ink;
             if (/^[0Oo]$/u.test(text)||measureInk&&/^\p{Script=Hangul}{2,}$/u.test(text)) {
                 const x=Math.max(0,Math.floor(bbox[0])-1), y=Math.max(0,Math.floor(bbox[1])-1);
@@ -207,7 +207,7 @@ async function recognizeStrips(page, operators, strips, viewport, recognize, sig
                     if(ink)ink={...ink,w:ink.w/scale,h:ink.h/scale};
                 }
             }
-            return {text,bbox:bbox.map((value,i)=>value/scale+(i%2?top:left)),ink,...(priorText?{priorText}:{})};
+            return {text,bbox:bbox.map((value,i)=>value/scale+(i%2?top:left)),ink,...(priorText?{priorText}:{}),...(alternativeText?{alternativeText}:{})};
         });
         return corroborateRasterAngles(measured,independent,angleMarks);
     } finally {
@@ -215,11 +215,11 @@ async function recognizeStrips(page, operators, strips, viewport, recognize, sig
     }
 }
 
-export async function withRecognizer(signal, recognizePages, language='ko') {
-    if (process.platform !== 'win32') throw new ReportEngineError('OCR_UNAVAILABLE', 'Windows OCR is unavailable.');
-    let child, closed, output;
+export async function withRecognizer(signal, recognizePages, language='ko', {lazy=false}={}) {
+    let child, closed, output, read;
     const abort = () => child?.kill();
-    try {
+    const start = async () => {
+        if (process.platform !== 'win32') throw new ReportEngineError('OCR_UNAVAILABLE', 'Windows OCR is unavailable.');
         engineCheckCancelled(signal);
         child = spawn(join(process.env.SystemRoot || 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'),
             ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Language',language],
@@ -229,15 +229,19 @@ export async function withRecognizer(signal, recognizePages, language='ko') {
         output = createInterface({input: child.stdout, crlfDelay: Infinity});
         const responses = output[Symbol.asyncIterator]();
         signal?.addEventListener('abort', abort, {once: true});
-        const read = async () => {
+        read = async () => {
             const {value, done} = await responses.next();
             engineCheckCancelled(signal);
             if (done) throw new ReportEngineError('OCR_UNAVAILABLE', 'Could not start Windows OCR.');
             return JSON.parse(value);
         };
         if (!(await read()).ready) throw new ReportEngineError('OCR_UNAVAILABLE', 'Windows OCR language is unavailable.');
+    };
+    try {
+        if (!lazy) await start();
         return await recognizePages(async png => {
             engineCheckCancelled(signal);
+            if (!child) await start();
             child.stdin.write(png.toString('base64') + '\n');
             const result = await read();
             if (!Array.isArray(result.words)) throw new ReportEngineError('OCR_FAILED', 'Windows could not recognize the PDF page image.');
@@ -289,11 +293,15 @@ export async function recoverNodePdfRasterText(bytes, pdf, numbers, {signal, onP
                         return !figureTiles.has(image.id)&&isHancomTextStrip(found, args?.[1] ?? args?.[0]?.width, args?.[2] ?? args?.[0]?.height);
                     });
                     if (!strips.length) continue;
-                    const words = await recognizeStrips(page, operators, strips, viewport, recognize, signal,3,undefined,calibrateRasterInk);
+                    const plan = planRasterReads(source, strips);
+                    const words = plan.batch.length
+                        ? await recognizeStrips(page, operators, plan.batch, viewport, recognize, signal,3,undefined,calibrateRasterInk)
+                        : [];
                     const first = recoverRasterPage(source, strips, words, measure);
                     const isolated = new Map();
                     const converted = new Set(first.convertedIds);
-                    const pending = rasterStripGroups(strips).filter(({images}) => images.every(image => !converted.has(image.id)));
+                    const pending = [...plan.isolated, ...rasterStripGroups(plan.batch)
+                        .filter(({images}) => images.every(image => !converted.has(image.id)))];
                     for (const {box, images} of pending) {
                         const short = box[2] - box[0] <= 36;
                         const angleLine=rasterAngleMarkLine(source,box);
@@ -308,6 +316,9 @@ export async function recoverNodePdfRasterText(bytes, pdf, numbers, {signal, onP
                     const result = isolated.size ? recoverRasterPage(source, strips, words, measure, isolated) : first;
                     recovered.set(source.number, result.page);
                     for (const id of result.convertedIds) excludeImageIds.add(id);
+                    const isolatedCount = plan.isolated.reduce((n,group)=>n+group.images.length,0);
+                    result.evidence.readPlan = {batch:plan.batch.length, isolated:isolatedCount,
+                        skipped:strips.length-plan.batch.length-isolatedCount};
                     pages.push(result.evidence);
                 } finally {
                     page.cleanup();
@@ -318,7 +329,7 @@ export async function recoverNodePdfRasterText(bytes, pdf, numbers, {signal, onP
             await task.destroy();
             await witness.close();
         }
-    });
+    }, 'ko', {lazy:true});
     return {pdf: {...pdf, pages: pdf.pages.map(page => recovered.get(page.number) || page)}, excludeImageIds, evidence: {
         schema: 'hwpx-harness-pdf-raster-ocr/1', method: 'windows-korean-ocr', sourceSha256: pdf.source.sha256,
         converted: excludeImageIds.size, retained: pages.reduce((sum, page) => sum + page.retained, 0),

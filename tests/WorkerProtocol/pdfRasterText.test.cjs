@@ -159,6 +159,9 @@ test('an isolated reading enters only its owning table cell and keeps its native
     const sample = ['전력평균값을','바당으로','부하설비','3kV'].map(text=>({text}));
     const read = {text:'전 력 평 균 값 을 바 탕 으 로 부 하 설 비 8kV',confidence:90};
     assert.deepEqual(corroborateRasterWords(sample,read).map(word=>word.text),['전력평균값을','바탕으로','부하설비','3kV']);
+    const disputed=corroborateRasterWords(['현재','유효전력','측정'].map(text=>({text})),{text:'현재 무효전력 측정',confidence:99});
+    assert.equal(disputed[1].text,'유효전력');
+    assert.equal(disputed[1].alternativeText,'무효전력');
     assert.equal(corroborateRasterWords(sample,{...read,confidence:80}),sample);
     assert.equal(corroborateRasterWords([{text:'같다'}],{text:'같다.',confidence:83})[0].text,'같다.');
 });
@@ -224,6 +227,7 @@ test('list marker correction requires source ink, leading prose and size distinc
     const ink=markerInk(pixels,16,16), words=[{text:'0',ink,bbox:[0,1,12,13]},{text:'시설을',bbox:[17,0,61,18]}];
     assert.equal(leadingMarker(words,true).after,'○');
     assert.equal(leadingMarker(words,false),null);
+    for(const text of ['원으로','점은','개월','kWh'])assert.equal(leadingMarker([words[0],{...words[1],text}],true),null);
     assert.ok(!leadingMarker([{...words[0],ink:{...ink,w:9,h:18}},words[1]],true)?.after);
     assert.equal(leadingMarker([words[0],{...words[1],text:'이하'}],true),null);
     assert.ok(!leadingMarker([{...words[0],ink:null},words[1]],true)?.after);

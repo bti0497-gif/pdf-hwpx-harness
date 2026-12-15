@@ -1,4 +1,30 @@
+import {pdfFontFamily} from './pdfFonts.js';
 import {paragraphRole} from './paragraphRole.js';
+import {reproductionPitch} from './pdfTypesetting/reproductionStyle.js';
+
+// The native part editor also uses the reference writer. Its unpaged blocks
+// can have a table/image bbox but no relationship to a PDF source page.
+export function isPdfReproduction(plan) {
+    return plan.mode==='reference' && Boolean(plan.sourcePages?.length || plan.positionedPages?.length ||
+        plan.blocks.some(block=>block.source?.page!=null || block.captionSource?.page!=null));
+}
+
+// Older page-based plans kept the source on the linked title, table or
+// image. Reuse that evidence only if it selects a single source sheet.
+export function recoverPageSources(plan) {
+    if(!plan.sourcePages?.length || !plan.blocks.some(b=>b.source?.page==null))return plan.blocks;
+    return plan.blocks.map(block=>{
+        if(block.source?.page!=null)return block;
+        const images=block.images??(block.image?[block.image]:[]);
+        const pages=new Set([block.captionSource?.page,block.table?.source?.page,
+            ...images.map(image=>plan.imageSources?.[image.id]),
+            plan.sourcePages.length===1?plan.sourcePages[0].number:null].filter(n=>n!=null));
+        if(pages.size!==1)return block;
+        const [page]=pages;
+        const bbox=block.source?.bbox??block.table?.bbox??(images.length===1?images[0].bbox:undefined);
+        return {...block,source:{...block.source,page,bbox}};
+    });
+}
 
 // PDF text extraction can put two neighbouring table titles on one baseline.
 // Split only when every source run can be assigned to one title without slicing a glyph.
@@ -39,4 +65,68 @@ export function assignTableCaptions(lines,tables){
         if(!used.has(line)&&!result.has(table.id)){result.set(table.id,line);used.add(line);}
     }
     return result;
+}
+
+// Protect only an actual title immediately followed by its source table(s).
+// Other paragraphs with the same wording have no pagination relationship.
+export function precedesOwnedTable(block,next) {
+    if (!block?.text || !next) return false;
+    const ids = next.table ? [next.table.id] : next.tableIds;
+    return ids?.length > 0 && [block.source, ...(block.source?.fragments ?? [])]
+        .some(part => part?.titleOwner?.tableId != null && ids.includes(part.titleOwner.tableId));
+}
+
+// Native keep-with-next can be ignored at an inline table. Retain an observed
+// sheet boundary only if a title alone fits in the previous sheet's remaining
+// space, its first row would be orphaned, and the pair fits on the new sheet.
+export function openingTableBoundary(previous,title,table,frameTop,frameBottom) {
+    if (!table?.rowHeights?.length || previous?.page.kind!=='body' ||
+        previous.page.number+1!==title.source.page || !Number.isFinite(title.source.baseline)) return null;
+    const last=Math.max(...previous.blocks.map(b=>b.source?.bbox?.[3]??-Infinity));
+    const room=frameBottom-last;
+    const inkTop=title.source.baseline-.85*title.size;
+    const firstRow=Math.max(reproductionPitch(title.size),table.bbox[1]-inkTop);
+    const required=firstRow+table.rowHeights[0];
+    if (!(room>=title.size && room<required && Math.max(frameTop,inkTop)+required<=frameBottom)) return null;
+    return {from:previous.page.number,to:title.source.page,tableId:table.id,headroomPt:room,titleAndFirstRowPt:required};
+}
+
+// A linked title is evidence about the object's source, never part of its
+// native XML. Older plans stored the only copy on the object. Match by page
+// and geometry so repeated wording in other positions is not de-duplicated.
+export function literalObjectParagraphs(blocks,{restoreMissing=true}={}) {
+    const key=(page,bbox,text)=>JSON.stringify([page,bbox,text]);
+    const lines=new Map(blocks.filter(b=>b.text&&b.source?.bbox).map(b=>[key(b.source.page,b.source.bbox,b.text),b]));
+    const replacements=new Map();
+    for (const block of blocks) {
+        if (!['table','picture'].includes(block.kind) || !block.caption) continue;
+        const line = block.captionSource ?? {};
+        const page = block.source?.page ?? line.page;
+        const table = block.kind === 'table';
+        const images = block.images ?? [block.image];
+        const box = block.table?.bbox ?? block.source?.bbox ?? images[0]?.bbox;
+        const size = line.size || 10;
+        const top = box && (table ? box[1]-size : box[3]);
+        const bbox = line.bbox ?? (box && [box[0],top,box[2],top+size]);
+        const role = table ? 'tableCaption' : 'caption';
+        const owner = table ? {tableId:block.table.id} : {imageIds:images.map(image=>image.id)};
+        const title = lines.get(key(page,bbox,block.caption));
+        const object = {...block, caption:undefined};
+        replacements.set(block,[object]);
+        // The analysis may have already assigned the line to a table cell
+        // or furniture. Only legacy linked-only plans need another paragraph.
+        if(!title&&!restoreMissing)continue;
+        const paragraph = title ?? {
+            text:block.caption, y:bbox?.[1], size, runs:line.runs, bold:line.bold,
+            color:line.color, fontFamily:line.fontFamily||line.fonts?.map(pdfFontFamily).find(Boolean),
+            source:{page,line:line.line,bbox,baseline:line.baseline??(bbox&&bbox[3]-.15*size),
+                ...(!line.bbox?{inferredTitleBox:true}:{})}
+        };
+        const source = {...paragraph.source, titleOwner:owner,
+            roleEvidence:{...paragraph.source.roleEvidence, role, reason:'source-object-title'}};
+        const literal = {...paragraph, kind:'paragraph', source};
+        if(title)replacements.set(title,[literal]);
+        else replacements.set(block,table?[literal,object]:[object,literal]);
+    }
+    return blocks.flatMap(block=>replacements.get(block)??[block]);
 }
